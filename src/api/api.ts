@@ -1,7 +1,7 @@
 import axios from "axios";
 
 const API = axios.create({
-  baseURL: "https://api.topdentteam.cz",
+  baseURL: "http://192.168.0.121:5000",
 });
 
 export const setAuthToken = (token: string | null) => {

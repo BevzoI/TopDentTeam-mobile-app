@@ -9,18 +9,20 @@ interface UserType {
   email: string;
   role: string;
   avatar?: string;
+  phone?: string;
+  name?: string;
   token: string;
 }
 
 interface AuthContextType {
-  user: UserType | null;
+  user: UserType | null | undefined;
   login: (email: string, password: string) => Promise<boolean>;
   logout: () => Promise<void>;
   updateUser: (data: Partial<UserType>) => Promise<void>;
 }
 
 export const AuthContext = createContext<AuthContextType>({
-  user: null,
+  user: undefined,
   login: async () => false,
   logout: async () => {},
   updateUser: async () => {},
@@ -31,30 +33,32 @@ interface Props {
 }
 
 export const AuthProvider = ({ children }: Props) => {
-  const [user, setUser] = useState<UserType | null>(null);
+  const [user, setUser] = useState<UserType | null | undefined>(undefined);
   const [loading, setLoading] = useState(true);
 
-  /* ==========================================
-     RESTORE SESSION
-  ========================================== */
   useEffect(() => {
     const restoreSession = async () => {
       try {
         const storedUser = await SecureStore.getItemAsync("user");
+        console.log("📦 STORED USER:", storedUser);
 
         if (storedUser) {
           const parsed: UserType = JSON.parse(storedUser);
 
-          setAuthToken(parsed.token);
-          setUser(parsed);
-
-          // 🔥 важливо — підключаємо socket
-          connectSocket(parsed.token);
-
-          console.log("✅ Session restored");
+          if (!parsed.token) {
+            await SecureStore.deleteItemAsync("user");
+            setUser(null);
+          } else {
+            setAuthToken(parsed.token);
+            setUser(parsed);
+            connectSocket(parsed.token);
+          }
+        } else {
+          setUser(null);
         }
       } catch (err) {
         console.log("Restore session error:", err);
+        setUser(null);
       } finally {
         setLoading(false);
       }
@@ -63,15 +67,16 @@ export const AuthProvider = ({ children }: Props) => {
     restoreSession();
   }, []);
 
-  /* ==========================================
-     LOGIN
-  ========================================== */
   const login = async (email: string, password: string) => {
     try {
+      console.log("📡 LOGIN START:", email);
+
       const res = await API.post("/auth/login", {
         email,
         password,
       });
+
+      console.log("📥 RESPONSE:", res.data);
 
       if (res.data.status !== "success") return false;
 
@@ -81,10 +86,12 @@ export const AuthProvider = ({ children }: Props) => {
       if (!token || !backendUser) return false;
 
       const fullUser: UserType = {
-        id: backendUser._id,
+        id: backendUser._id || backendUser.id,
         email: backendUser.email,
         role: backendUser.role,
         avatar: backendUser.avatar,
+        phone: backendUser.phone,
+        name: backendUser.name,
         token,
       };
 
@@ -93,29 +100,25 @@ export const AuthProvider = ({ children }: Props) => {
       setAuthToken(token);
       setUser(fullUser);
 
-      // 🔥 підключаємо socket
       connectSocket(token);
 
-      /* 🔔 PUSH TOKEN */
-      const pushToken = await registerForPushNotifications();
-      if (pushToken) {
-        try {
+      try {
+        const pushToken = await registerForPushNotifications();
+
+        if (pushToken) {
           await API.post("/users/push-token", { token: pushToken });
-        } catch (err) {
-          console.log("Push token save error:", err);
         }
+      } catch (err: any) {
+        console.log("⚠️ Push error (ignored):", err.message);
       }
 
       return true;
     } catch (error: any) {
-      console.log("Login error:", error.response?.data || error.message);
+      console.log("❌ LOGIN ERROR:", error.response?.data || error.message);
       return false;
     }
   };
 
-  /* ==========================================
-     UPDATE USER
-  ========================================== */
   const updateUser = async (data: Partial<UserType>) => {
     if (!user) return;
 
@@ -125,15 +128,16 @@ export const AuthProvider = ({ children }: Props) => {
     await SecureStore.setItemAsync("user", JSON.stringify(updatedUser));
   };
 
-  /* ==========================================
-     LOGOUT
-  ========================================== */
   const logout = async () => {
-    disconnectSocket(); // 🔥 обов'язково
-
-    await SecureStore.deleteItemAsync("user");
-    setAuthToken(null);
-    setUser(null);
+    try {
+      disconnectSocket();
+      await SecureStore.deleteItemAsync("user");
+      setAuthToken(null);
+      setUser(null);
+      console.log("👋 Logged out");
+    } catch (err) {
+      console.log("Logout error:", err);
+    }
   };
 
   if (loading) return null;
